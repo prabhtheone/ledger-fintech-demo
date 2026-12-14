@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { parsePersistedState } from "./ledger-security.mjs";
+import { addMoney, subtractMoney, sumMoney, formatINR as formatCurrency, parseMoneyAmount, exceedsBudget } from "./ledger-finance.mjs";
 import {
   Wallet,
   Send,
@@ -82,9 +83,7 @@ const CUSTOMER_NAV = [
   { id: "goals", label: "Goals", icon: Target },
   { id: "settings", label: "Settings", icon: SettingsIcon }
 ];
-function formatINR(n) {
-  return (Number(n) || 0).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
-}
+function formatINR(n) { return formatCurrency(n); }
 function formatDate(ts) {
   return new Date(ts).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 }
@@ -184,7 +183,7 @@ function applyTransaction(state, { type, category, counterparty, amount, note = 
   };
   return {
     ...state,
-    wallet: { ...state.wallet, balance: state.wallet.balance + balanceDelta },
+    wallet: { ...state.wallet, balance: addMoney(state.wallet.balance, balanceDelta) },
     transactions: [txn, ...state.transactions]
   };
 }
@@ -195,10 +194,10 @@ function pushAudit(state, action) {
   return { ...state, auditLog: [{ id: genId("log"), action, timestamp: Date.now() }, ...state.auditLog] };
 }
 function monthSpend(transactions, category) {
-  return transactions.filter((t) => t.type === "debit" && t.category === category && t.timestamp >= startOfMonthTs()).reduce((s, t) => s + t.amount, 0);
+  return sumMoney(transactions.filter((t) => t.type === "debit" && t.category === category && t.timestamp >= startOfMonthTs()).map((t) => t.amount));
 }
 function todaysDebitTotal(transactions) {
-  return transactions.filter((t) => t.type === "debit" && t.timestamp >= startOfTodayTs()).reduce((s, t) => s + t.amount, 0);
+  return sumMoney(transactions.filter((t) => t.type === "debit" && t.timestamp >= startOfTodayTs()).map((t) => t.amount));
 }
 function isLargeTransfer(amount, balance) {
   return amount >= 2e4 || amount > balance * 0.5;
@@ -281,6 +280,7 @@ function LedgerApp() {
   const [modal, setModal] = useState(null);
   const [formError, setFormError] = useState("");
   const [confirmLarge, setConfirmLarge] = useState(null);
+  const [budgetPaymentConfirm, setBudgetPaymentConfirm] = useState(null);
   useEffect(() => {
     let mounted = true;
     (() => {
@@ -317,6 +317,7 @@ function LedgerApp() {
     setModal(null);
     setFormError("");
     setConfirmLarge(null);
+    setBudgetPaymentConfirm(null);
   };
   const budgetsWithSpent = useMemo(() => {
     if (!appState) return [];
@@ -398,13 +399,14 @@ function LedgerApp() {
   };
   const handleAddMoney = (amountStr) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError("Enter a valid amount.");
+    const amount = parseMoneyAmount(amountStr);
+    if (amount === null) return setFormError("Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.");
     if (amount > appState.wallet.linkedBank.balance) return setFormError("Amount exceeds your linked bank balance.");
     updateState((prev) => {
-      let next = { ...prev, wallet: { ...prev.wallet, linkedBank: { ...prev.wallet.linkedBank, balance: prev.wallet.linkedBank.balance - amount } } };
+      if (amount > prev.wallet.linkedBank.balance) return prev;
+      let next = { ...prev, wallet: { ...prev.wallet, linkedBank: { ...prev.wallet.linkedBank, balance: subtractMoney(prev.wallet.linkedBank.balance, amount) } } };
       next = applyTransaction(next, { type: "credit", category: "Add Money", counterparty: prev.wallet.linkedBank.name, amount, balanceDelta: amount });
-      next = pushNotif(next, "credit", `\u20B9${amount.toLocaleString("en-IN")} added to your wallet from ${prev.wallet.linkedBank.name}.`);
+      next = pushNotif(next, "credit", `${formatINR(amount)} added to your wallet from ${prev.wallet.linkedBank.name}.`);
       next = pushAudit(next, `Added ${formatINR(amount)} from linked bank`);
       return next;
     });
@@ -412,17 +414,10 @@ function LedgerApp() {
   };
   const executeSendMoney = (contact, amount, note, flagged) => {
     updateState((prev) => {
-      let next = applyTransaction(prev, {
-        type: "debit",
-        category: "Transfers",
-        counterparty: contact.name,
-        amount,
-        note,
-        flagged,
-        flagReason: flagged ? "Unusually large transfer relative to balance" : null,
-        balanceDelta: -amount
-      });
-      next = pushNotif(next, "debit", `You sent \u20B9${amount.toLocaleString("en-IN")} to ${contact.name}.`);
+      if (!contact || amount > prev.wallet.balance) return prev;
+      let next = applyTransaction(prev, { type: "debit", category: "Transfers", counterparty: contact.name, amount, note, flagged,
+        flagReason: flagged ? "Unusually large transfer relative to balance" : null, balanceDelta: -amount });
+      next = pushNotif(next, "debit", `You sent ${formatINR(amount)} to ${contact.name}.`);
       if (flagged) next = pushNotif(next, "alert", `Large transfer to ${contact.name} was flagged for review by our AI monitoring.`);
       next = pushAudit(next, `Sent ${formatINR(amount)} to ${contact.name}${flagged ? " (flagged)" : ""}`);
       return next;
@@ -431,47 +426,66 @@ function LedgerApp() {
   };
   const handleSendMoneySubmit = (contact, amountStr, note) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
+    const amount = parseMoneyAmount(amountStr);
     if (!contact) return setFormError("Choose a recipient.");
-    if (!amount || amount <= 0) return setFormError("Enter a valid amount.");
+    if (amount === null) return setFormError("Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.");
     if (amount > appState.wallet.balance) return setFormError("Insufficient wallet balance.");
-    if (todaysDebitTotal(appState.transactions) + amount > appState.profile.dailyLimit) return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}. Adjust it in Settings if needed.`);
-    if (isLargeTransfer(amount, appState.wallet.balance)) {
-      setConfirmLarge({ contact, amount, note });
-      return;
+    if (sumMoney([todaysDebitTotal(appState.transactions), amount]) > appState.profile.dailyLimit) {
+      return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}. Adjust it in Settings if needed.`);
     }
+    if (isLargeTransfer(amount, appState.wallet.balance)) { setConfirmLarge({ contact, amount, note }); return; }
     executeSendMoney(contact, amount, note, false);
   };
-  const handlePayBill = (biller, amountStr) => {
+  const handlePayBill = (biller, amountStr, confirmedBudgetOverrun = false) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError("Enter a valid amount.");
+    const selectedBiller = BILLERS.find((item) => item.id === (biller == null ? void 0 : biller.id));
+    const amount = parseMoneyAmount(amountStr);
+    if (!selectedBiller) return setFormError("Choose a biller.");
+    if (amount === null) return setFormError("Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.");
     if (amount > appState.wallet.balance) return setFormError("Insufficient wallet balance.");
-    if (todaysDebitTotal(appState.transactions) + amount > appState.profile.dailyLimit) return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}.`);
+    if (sumMoney([todaysDebitTotal(appState.transactions), amount]) > appState.profile.dailyLimit) {
+      return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}.`);
+    }
+    const billsBudget = appState.budgets.find((item) => item.category === "Bills");
+    const currentBillsSpend = monthSpend(appState.transactions, "Bills");
+    if (billsBudget && exceedsBudget(currentBillsSpend, billsBudget.limit, amount) && !confirmedBudgetOverrun) {
+      setBudgetPaymentConfirm({ biller: selectedBiller, amount, currentSpend: currentBillsSpend, budgetLimit: billsBudget.limit });
+      return;
+    }
     updateState((prev) => {
-      let next = applyTransaction(prev, { type: "debit", category: "Bills", counterparty: biller.name, amount, balanceDelta: -amount });
-      next = pushNotif(next, "debit", `Paid ${formatINR(amount)} to ${biller.name}.`);
+      if (prev.profile.accountSuspended || amount > prev.wallet.balance
+        || sumMoney([todaysDebitTotal(prev.transactions), amount]) > prev.profile.dailyLimit) return prev;
+      let next = applyTransaction(prev, { type: "debit", category: "Bills", counterparty: selectedBiller.name, amount, balanceDelta: -amount });
+      next = pushNotif(next, "debit", `Paid ${formatINR(amount)} to ${selectedBiller.name}.`);
       next = maybeBudgetAlert(next, prev.budgets, "Bills");
-      next = pushAudit(next, `Paid bill: ${biller.name} \u2014 ${formatINR(amount)}`);
+      if (confirmedBudgetOverrun && billsBudget) next = pushNotif(next, "alert", `You confirmed a bill payment above your ${formatINR(billsBudget.limit)} monthly Bills budget.`);
+      next = pushAudit(next, `Paid bill: ${selectedBiller.name} — ${formatINR(amount)}`);
       return next;
     });
     closeModal();
   };
   const handleLogExpense = (category, counterparty, amountStr, note) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError("Enter a valid amount.");
+    const amount = parseMoneyAmount(amountStr);
+    if (amount === null) return setFormError("Enter a valid amount (maximum ₹1,000,000 and two decimal places).");
     if (amount > appState.wallet.balance) return setFormError("Insufficient wallet balance.");
     updateState((prev) => {
+      if (prev.profile.accountSuspended || amount > prev.wallet.balance) return prev;
       let next = applyTransaction(prev, { type: "debit", category, counterparty: counterparty || category, amount, note, balanceDelta: -amount });
-      next = pushNotif(next, "debit", `Logged ${formatINR(amount)} expense \u2014 ${category}.`);
+      next = pushNotif(next, "debit", `Logged ${formatINR(amount)} expense — ${category}.`);
       next = maybeBudgetAlert(next, prev.budgets, category);
       return next;
     });
     closeModal();
   };
   const handleRecategorize = (txnId, category) => {
-    updateState((prev) => ({ ...prev, transactions: prev.transactions.map((t) => t.id === txnId ? { ...t, category } : t) }));
+    if (!CATEGORY_META[category]) return;
+    updateState((prev) => {
+      const original = prev.transactions.find((item) => item.id === txnId);
+      if (!original || original.category === category) return prev;
+      const next = { ...prev, transactions: prev.transactions.map((item) => item.id === txnId ? { ...item, category } : item) };
+      return pushAudit(next, `Recategorized ${txnId} from ${original.category} to ${category} (${original.type})`);
+    });
   };
   const handleCreateBudget = (category, limitStr) => {
     const limit = Number(limitStr);
@@ -618,7 +632,21 @@ function LedgerApp() {
       footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: closeModal }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { tone: "danger", onClick: () => executeSendMoney(confirmLarge.contact, confirmLarge.amount, confirmLarge.note, true) }, "Send anyway"))
     },
     /* @__PURE__ */ React.createElement("div", { className: "flex items-start gap-3 bg-amber-400/10 border border-amber-400/30 rounded-md p-3 mb-4" }, /* @__PURE__ */ React.createElement(ShieldAlert, { className: "text-amber-400 shrink-0 mt-0.5", size: 18 }), /* @__PURE__ */ React.createElement("p", { className: "text-sm text-amber-200" }, "This transfer of ", /* @__PURE__ */ React.createElement(Money, { value: confirmLarge.amount, className: "text-amber-300" }), " to ", confirmLarge.contact.name, " is unusually large for your typical activity. Our AI monitoring will flag it for review. Continue?"))
-  ), modal === "payBill" && /* @__PURE__ */ React.createElement(PayBillModal, { balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handlePayBill }), modal === "logExpense" && /* @__PURE__ */ React.createElement(LogExpenseModal, { balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handleLogExpense }), modal === "newBudget" && /* @__PURE__ */ React.createElement(BudgetModal, { formError, existing: appState.budgets, onClose: closeModal, onSubmit: handleCreateBudget }), modal === "newGoal" && /* @__PURE__ */ React.createElement(GoalModal, { formError, onClose: closeModal, onSubmit: handleCreateGoal }), modal && modal.id === "contributeGoal" && /* @__PURE__ */ React.createElement(ContributeGoalModal, { goal: modal.goal, balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handleContributeGoal }), modal === "merchantCollect" && /* @__PURE__ */ React.createElement(MerchantCollectModal, { businessName: appState.merchant.businessName || "My Business", formError, onClose: closeModal, onSubmit: handleMerchantCollect }), modal === "resetConfirm" && /* @__PURE__ */ React.createElement(Modal, { title: "Reset demo data?", onClose: closeModal, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: closeModal }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { tone: "danger", onClick: handleResetDemo }, "Reset everything")) }, /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-400" }, "This clears your wallet, transactions, budgets, goals and notifications, and takes you back through onboarding. This can't be undone.")));
+  ), modal === "payBill" && /* @__PURE__ */ React.createElement(PayBillModal, { balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handlePayBill }), budgetPaymentConfirm && /* @__PURE__ */ React.createElement(Modal, {
+    title: "Confirm budget overrun",
+    onClose: () => setBudgetPaymentConfirm(null),
+    footer: /* @__PURE__ */ React.createElement(React.Fragment, null,
+      /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: () => setBudgetPaymentConfirm(null) }, "Go back"),
+      /* @__PURE__ */ React.createElement(Btn, { tone: "danger", onClick: () => handlePayBill(budgetPaymentConfirm.biller, String(budgetPaymentConfirm.amount), true) }, "Pay anyway")
+    )
+  },
+    /* @__PURE__ */ React.createElement("div", { className: "rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200" },
+      /* @__PURE__ */ React.createElement("p", { className: "font-medium mb-2" }, "This bill exceeds your monthly Bills budget."),
+      /* @__PURE__ */ React.createElement("p", null, "Current spend: ", /* @__PURE__ */ React.createElement(Money, { value: budgetPaymentConfirm.currentSpend, size: "sm" }), " of ", /* @__PURE__ */ React.createElement(Money, { value: budgetPaymentConfirm.budgetLimit, size: "sm" }), "."),
+      /* @__PURE__ */ React.createElement("p", { className: "mt-1" }, "After this payment: ", /* @__PURE__ */ React.createElement(Money, { value: sumMoney([budgetPaymentConfirm.currentSpend, budgetPaymentConfirm.amount]), size: "sm" }), ".")
+    ),
+    /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500 mt-3" }, "The payment is paused until you explicitly confirm. Cancel to return to the bill form.")
+  ), modal === "logExpense" && /* @__PURE__ */ React.createElement(LogExpenseModal, { balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handleLogExpense }), modal === "newBudget" && /* @__PURE__ */ React.createElement(BudgetModal, { formError, existing: appState.budgets, onClose: closeModal, onSubmit: handleCreateBudget }), modal === "newGoal" && /* @__PURE__ */ React.createElement(GoalModal, { formError, onClose: closeModal, onSubmit: handleCreateGoal }), modal && modal.id === "contributeGoal" && /* @__PURE__ */ React.createElement(ContributeGoalModal, { goal: modal.goal, balance: appState.wallet.balance, formError, onClose: closeModal, onSubmit: handleContributeGoal }), modal === "merchantCollect" && /* @__PURE__ */ React.createElement(MerchantCollectModal, { businessName: appState.merchant.businessName || "My Business", formError, onClose: closeModal, onSubmit: handleMerchantCollect }), modal === "resetConfirm" && /* @__PURE__ */ React.createElement(Modal, { title: "Reset demo data?", onClose: closeModal, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: closeModal }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { tone: "danger", onClick: handleResetDemo }, "Reset everything")) }, /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-400" }, "This clears your wallet, transactions, budgets, goals and notifications, and takes you back through onboarding. This can't be undone.")));
 }
 function FontStyles() {
   return /* @__PURE__ */ React.createElement("style", null, `
@@ -669,18 +697,66 @@ function TxnRow({ t, onClick }) {
   return /* @__PURE__ */ React.createElement("div", { onClick, className: `flex items-center gap-3 px-5 py-3 border-b border-slate-800/60 last:border-0 ${onClick ? "cursor-pointer hover:bg-slate-800/30" : ""}` }, /* @__PURE__ */ React.createElement(CategoryIcon, { category: t.category }), /* @__PURE__ */ React.createElement("div", { className: "flex-1 min-w-0" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-1.5" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-200 truncate" }, t.counterparty), t.flagged && /* @__PURE__ */ React.createElement(ShieldAlert, { size: 12, className: t.reviewed ? "text-slate-600" : "text-amber-400" })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500" }, t.category, " \xB7 ", formatDate(t.timestamp))), /* @__PURE__ */ React.createElement(Money, { value: t.amount, sign: true, className: "shrink-0", size: "sm" }));
 }
 function TransactionsContent({ appState, onRecategorize }) {
-  const [filter, setFilter] = useState("all");
+  const [filter] = useState("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
+  const [draftCategory, setDraftCategory] = useState("Other");
   const filtered = appState.transactions.filter((t) => {
     if (filter !== "all" && t.category !== filter) return false;
-    if (query && !`${t.counterparty} ${t.note}`.toLowerCase().includes(query.toLowerCase())) return false;
+    if (query && !(`${t.counterparty} ${t.note}`.toLowerCase().includes(query.toLowerCase()))) return false;
     return true;
   });
-  return /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, /* @__PURE__ */ React.createElement("div", { className: "flex flex-wrap gap-2 items-center" }, /* @__PURE__ */ React.createElement("div", { className: "relative flex-1 min-w-[180px]" }, /* @__PURE__ */ React.createElement("input", { value: query, onChange: (e) => setQuery(e.target.value), placeholder: "Search transactions\u2026", className: `${inputClass} pl-3` })), /* @__PURE__ */ React.createElement("select", { value: filter, onChange: (e) => setFilter(e.target.value), className: `${inputClass} w-auto` }, /* @__PURE__ */ React.createElement("option", { value: "all" }, "All categories"), Object.keys(CATEGORY_META).filter((c) => c !== "Other").map((c) => /* @__PURE__ */ React.createElement("option", { key: c, value: c }, c)))), /* @__PURE__ */ React.createElement("div", { className: "bg-slate-900 border border-slate-800 rounded-lg" }, filtered.length === 0 ? /* @__PURE__ */ React.createElement("div", { className: "p-5" }, /* @__PURE__ */ React.createElement(EmptyState, { icon: Receipt, title: "No matching transactions" })) : filtered.map((t) => /* @__PURE__ */ React.createElement(TxnRow, { key: t.id, t, onClick: () => setSelected(t) }))), selected && /* @__PURE__ */ React.createElement(Modal, { title: "Transaction detail", onClose: () => setSelected(null) }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-3 mb-4" }, /* @__PURE__ */ React.createElement(CategoryIcon, { category: selected.category, size: 18 }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { className: "text-slate-200" }, selected.counterparty), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500" }, formatDateTime(selected.timestamp)))), /* @__PURE__ */ React.createElement(Money, { value: selected.amount, sign: true, size: "xl", className: "block mb-4" }), selected.note && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-400 mb-4" }, '"', selected.note, '"'), selected.flagged && /* @__PURE__ */ React.createElement("div", { className: "flex items-start gap-2 bg-amber-400/10 border border-amber-400/30 rounded-md p-3 mb-4 text-sm text-amber-200" }, /* @__PURE__ */ React.createElement(ShieldAlert, { size: 16, className: "shrink-0 mt-0.5" }), " Flagged by AI monitoring: ", selected.flagReason, ". ", selected.reviewed ? "Cleared by admin review." : "Pending admin review."), /* @__PURE__ */ React.createElement(Field, { label: "Recategorize" }, /* @__PURE__ */ React.createElement("select", { value: selected.category, className: inputClass, onChange: (e) => {
-    onRecategorize(selected.id, e.target.value);
-    setSelected({ ...selected, category: e.target.value });
-  } }, Object.keys(CATEGORY_META).map((c) => /* @__PURE__ */ React.createElement("option", { key: c, value: c }, c)))), /* @__PURE__ */ React.createElement("div", { className: "flex justify-between text-xs text-slate-500 pt-2 border-t border-slate-800" }, /* @__PURE__ */ React.createElement("span", null, "Status: ", selected.status), /* @__PURE__ */ React.createElement("span", null, "ID: ", selected.id.slice(0, 14)))));
+  return /* @__PURE__ */ React.createElement("div", { className: "space-y-4" },
+    /* @__PURE__ */ React.createElement("div", { className: "flex flex-wrap gap-2 items-center" },
+      /* @__PURE__ */ React.createElement("div", { className: "relative flex-1 min-w-[180px]" },
+        /* @__PURE__ */ React.createElement("input", { value: query, onChange: (e) => setQuery(e.target.value), placeholder: "Search transactions…", className: `${inputClass} pl-3` })
+      )
+    ),
+    /* @__PURE__ */ React.createElement("div", { className: "bg-slate-900 border border-slate-800 rounded-lg" },
+      filtered.length === 0
+        ? /* @__PURE__ */ React.createElement("div", { className: "p-5" }, /* @__PURE__ */ React.createElement(EmptyState, { icon: Receipt, title: "No matching transactions" }))
+        : filtered.map((t) => /* @__PURE__ */ React.createElement(TxnRow, { key: t.id, t, onClick: () => { setSelected(t); setDraftCategory(t.category); } }))
+    ),
+    selected && /* @__PURE__ */ React.createElement(Modal, {
+      wide: true, title: "Transaction detail", onClose: () => setSelected(null),
+      footer: /* @__PURE__ */ React.createElement(React.Fragment, null,
+        /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: () => setDraftCategory(selected.category) }, "Cancel edit"),
+        /* @__PURE__ */ React.createElement(Btn, { disabled: draftCategory === selected.category,
+          onClick: () => { onRecategorize(selected.id, draftCategory); setSelected({ ...selected, category: draftCategory }); } }, "Save category")
+      )
+    },
+      /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-3 mb-4 min-w-0" },
+        /* @__PURE__ */ React.createElement(CategoryIcon, { category: selected.category, size: 18 }),
+        /* @__PURE__ */ React.createElement("div", { className: "min-w-0" },
+          /* @__PURE__ */ React.createElement("p", { className: "text-slate-200 truncate" }, selected.counterparty),
+          /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500" }, formatDateTime(selected.timestamp))
+        )
+      ),
+      /* @__PURE__ */ React.createElement(Money, { value: selected.amount, sign: true, size: "xl", className: "block mb-4" }),
+      selected.note && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-400 mb-4" }, `"${selected.note}"`),
+      selected.flagged && /* @__PURE__ */ React.createElement("div", { className: "flex items-start gap-2 bg-amber-400/10 border border-amber-400/30 rounded-md p-3 mb-4 text-sm text-amber-200" },
+        /* @__PURE__ */ React.createElement(ShieldAlert, { size: 16, className: "shrink-0 mt-0.5" }),
+        " Flagged by AI monitoring: ", selected.flagReason, ". ", selected.reviewed ? "Cleared by admin review." : "Pending admin review."
+      ),
+      /* @__PURE__ */ React.createElement(Field, { label: "Recategorize" },
+        /* @__PURE__ */ React.createElement("div", { className: "w-full min-w-0 max-w-full" },
+          /* @__PURE__ */ React.createElement("select", { value: draftCategory, className: `${inputClass} block w-full min-w-0 max-w-full`,
+            onChange: (e) => setDraftCategory(e.target.value) },
+            Object.keys(CATEGORY_META).map((c) => /* @__PURE__ */ React.createElement("option", { key: c, value: c }, c))
+          )
+        )
+      ),
+      /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500 mb-3" },
+        selected.type === "debit"
+          ? "This is an expense. Saving a new category recalculates the matching monthly budget and spending reports."
+          : "This is a credit. It appears in the selected category, but credits do not count as spending or increase an expense budget."
+      ),
+      /* @__PURE__ */ React.createElement("div", { className: "flex justify-between text-xs text-slate-500 pt-2 border-t border-slate-800" },
+        /* @__PURE__ */ React.createElement("span", null, "Status: ", selected.status),
+        /* @__PURE__ */ React.createElement("span", null, "ID: ", selected.id.slice(0, 14))
+      )
+    )
+  );
 }
 function InsightsContent({ healthScore, healthLabel, healthTone, spendByCategory, weeklyTrend, recurringBills }) {
   const toneClass = { emerald: "text-emerald-400", amber: "text-amber-400", rose: "text-rose-400" }[healthTone];
@@ -725,20 +801,20 @@ function AdminContent({ appState, flaggedPending, flaggedCleared, onSuspendToggl
 }
 function AddMoneyModal({ linkedBank, formError, onClose, onSubmit }) {
   const [amount, setAmount] = useState("");
-  return /* @__PURE__ */ React.createElement(Modal, { title: "Add money", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(amount) }, "Add money")) }, /* @__PURE__ */ React.createElement(Field, { label: `From ${linkedBank.name} (${formatINR(linkedBank.balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", className: inputClass, placeholder: "\u20B9 Amount", value: amount, onChange: (e) => setAmount(e.target.value), autoFocus: true })), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 flex-wrap" }, [500, 1e3, 5e3, 1e4].map((v) => /* @__PURE__ */ React.createElement("button", { key: v, onClick: () => setAmount(String(v)), className: "px-3 py-1 rounded-full text-xs bg-slate-800 text-slate-300 hover:bg-slate-700" }, "\u20B9", v.toLocaleString("en-IN")))), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm mt-3" }, formError));
+  return /* @__PURE__ */ React.createElement(Modal, { title: "Add money", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(amount) }, "Add money")) }, /* @__PURE__ */ React.createElement(Field, { label: `From ${linkedBank.name} (${formatINR(linkedBank.balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", min: "0.01", max: "1000000", step: "0.01", className: inputClass, placeholder: "\u20B9 Amount", value: amount, onChange: (e) => setAmount(e.target.value), autoFocus: true })), /* @__PURE__ */ React.createElement("div", { className: "flex gap-2 flex-wrap" }, [500, 1e3, 5e3, 1e4].map((v) => /* @__PURE__ */ React.createElement("button", { key: v, onClick: () => setAmount(String(v)), className: "px-3 py-1 rounded-full text-xs bg-slate-800 text-slate-300 hover:bg-slate-700" }, "\u20B9", v.toLocaleString("en-IN")))), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm mt-3" }, formError));
 }
 function SendMoneyModal({ balance, formError, onClose, onSubmit }) {
   const [contactId, setContactId] = useState("");
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const contact = CONTACTS.find((c) => c.id === contactId);
-  return /* @__PURE__ */ React.createElement(Modal, { title: "Send money", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(contact, amount, note) }, "Send")) }, /* @__PURE__ */ React.createElement(Field, { label: "To" }, /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-2" }, CONTACTS.map((c) => /* @__PURE__ */ React.createElement("button", { key: c.id, onClick: () => setContactId(c.id), className: `text-left px-3 py-2 rounded-md border text-sm ${contactId === c.id ? "border-amber-400 bg-amber-400/10 text-amber-300" : "border-slate-800 text-slate-300 hover:border-slate-600"}` }, /* @__PURE__ */ React.createElement("div", null, c.name), /* @__PURE__ */ React.createElement("div", { className: "text-xs text-slate-500" }, c.phone))))), /* @__PURE__ */ React.createElement(Field, { label: `Amount (${formatINR(balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", className: inputClass, value: amount, onChange: (e) => setAmount(e.target.value), placeholder: "\u20B9 Amount" })), /* @__PURE__ */ React.createElement(Field, { label: "Note (optional)" }, /* @__PURE__ */ React.createElement("input", { className: inputClass, value: note, onChange: (e) => setNote(e.target.value), placeholder: "What's this for?" })), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm" }, formError));
+  return /* @__PURE__ */ React.createElement(Modal, { title: "Send money", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(contact, amount, note) }, "Send")) }, /* @__PURE__ */ React.createElement(Field, { label: "To" }, /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-2" }, CONTACTS.map((c) => /* @__PURE__ */ React.createElement("button", { key: c.id, onClick: () => setContactId(c.id), className: `text-left px-3 py-2 rounded-md border text-sm ${contactId === c.id ? "border-amber-400 bg-amber-400/10 text-amber-300" : "border-slate-800 text-slate-300 hover:border-slate-600"}` }, /* @__PURE__ */ React.createElement("div", null, c.name), /* @__PURE__ */ React.createElement("div", { className: "text-xs text-slate-500" }, c.phone))))), /* @__PURE__ */ React.createElement(Field, { label: `Amount (${formatINR(balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", min: "0.01", max: "1000000", step: "0.01", className: inputClass, value: amount, onChange: (e) => setAmount(e.target.value), placeholder: "\u20B9 Amount" })), /* @__PURE__ */ React.createElement(Field, { label: "Note (optional)" }, /* @__PURE__ */ React.createElement("input", { className: inputClass, value: note, onChange: (e) => setNote(e.target.value), placeholder: "What's this for?" })), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm" }, formError));
 }
 function PayBillModal({ balance, formError, onClose, onSubmit }) {
   const [billerId, setBillerId] = useState("");
   const [amount, setAmount] = useState("");
   const biller = BILLERS.find((b) => b.id === billerId);
-  return /* @__PURE__ */ React.createElement(Modal, { title: "Pay a bill", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(biller, amount) }, "Pay")) }, /* @__PURE__ */ React.createElement(Field, { label: "Biller" }, /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-2" }, BILLERS.map((b) => /* @__PURE__ */ React.createElement("button", { key: b.id, onClick: () => setBillerId(b.id), className: `flex items-center gap-2 px-3 py-2 rounded-md border text-sm ${billerId === b.id ? "border-amber-400 bg-amber-400/10 text-amber-300" : "border-slate-800 text-slate-300 hover:border-slate-600"}` }, /* @__PURE__ */ React.createElement(b.icon, { size: 14 }), " ", b.name)))), /* @__PURE__ */ React.createElement(Field, { label: `Amount (${formatINR(balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", className: inputClass, value: amount, onChange: (e) => setAmount(e.target.value), placeholder: "\u20B9 Amount" })), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm" }, formError));
+  return /* @__PURE__ */ React.createElement(Modal, { title: "Pay a bill", onClose, footer: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Btn, { tone: "ghost", onClick: onClose }, "Cancel"), /* @__PURE__ */ React.createElement(Btn, { onClick: () => onSubmit(biller, amount) }, "Pay")) }, /* @__PURE__ */ React.createElement(Field, { label: "Biller" }, /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-2" }, BILLERS.map((b) => /* @__PURE__ */ React.createElement("button", { key: b.id, onClick: () => setBillerId(b.id), className: `flex items-center gap-2 px-3 py-2 rounded-md border text-sm ${billerId === b.id ? "border-amber-400 bg-amber-400/10 text-amber-300" : "border-slate-800 text-slate-300 hover:border-slate-600"}` }, /* @__PURE__ */ React.createElement(b.icon, { size: 14 }), " ", b.name)))), /* @__PURE__ */ React.createElement(Field, { label: `Amount (${formatINR(balance)} available)` }, /* @__PURE__ */ React.createElement("input", { type: "number", min: "0.01", max: "1000000", step: "0.01", className: inputClass, value: amount, onChange: (e) => setAmount(e.target.value), placeholder: "\u20B9 Amount" })), formError && /* @__PURE__ */ React.createElement("p", { className: "text-rose-400 text-sm" }, formError));
 }
 function LogExpenseModal({ balance, formError, onClose, onSubmit }) {
   const [category, setCategory] = useState("Food");

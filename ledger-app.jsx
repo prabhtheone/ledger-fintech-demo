@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { parsePersistedState } from './ledger-security.mjs';
+import { addMoney, subtractMoney, sumMoney, formatINR as formatCurrency, parseMoneyAmount, exceedsBudget } from './ledger-finance.mjs';
 import {
   Wallet, Send, PlusCircle, Receipt, Target, Bell, Store, ShieldCheck,
   ArrowUpRight, ArrowDownLeft, AlertTriangle, CheckCircle2, X,
@@ -57,7 +58,7 @@ const CUSTOMER_NAV = [
 /* ---------------------------- helpers ---------------------------- */
 
 function formatINR(n) {
-  return (Number(n) || 0).toLocaleString('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+  return formatCurrency(n);
 }
 function formatDate(ts) {
   return new Date(ts).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -139,7 +140,7 @@ function applyTransaction(state, { type, category, counterparty, amount, note = 
   };
   return {
     ...state,
-    wallet: { ...state.wallet, balance: state.wallet.balance + balanceDelta },
+    wallet: { ...state.wallet, balance: addMoney(state.wallet.balance, balanceDelta) },
     transactions: [txn, ...state.transactions],
   };
 }
@@ -150,10 +151,10 @@ function pushAudit(state, action) {
   return { ...state, auditLog: [{ id: genId('log'), action, timestamp: Date.now() }, ...state.auditLog] };
 }
 function monthSpend(transactions, category) {
-  return transactions.filter(t => t.type === 'debit' && t.category === category && t.timestamp >= startOfMonthTs()).reduce((s, t) => s + t.amount, 0);
+  return sumMoney(transactions.filter(t => t.type === 'debit' && t.category === category && t.timestamp >= startOfMonthTs()).map(t => t.amount));
 }
 function todaysDebitTotal(transactions) {
-  return transactions.filter(t => t.type === 'debit' && t.timestamp >= startOfTodayTs()).reduce((s, t) => s + t.amount, 0);
+  return sumMoney(transactions.filter(t => t.type === 'debit' && t.timestamp >= startOfTodayTs()).map(t => t.amount));
 }
 function isLargeTransfer(amount, balance) {
   return amount >= 20000 || amount > balance * 0.5;
@@ -289,6 +290,7 @@ export default function LedgerApp() {
   const [modal, setModal] = useState(null); // string id of open modal
   const [formError, setFormError] = useState('');
   const [confirmLarge, setConfirmLarge] = useState(null); // pending send-money payload
+  const [budgetPaymentConfirm, setBudgetPaymentConfirm] = useState(null);
 
   /* ---- load / persist ---- */
   useEffect(() => {
@@ -324,7 +326,7 @@ export default function LedgerApp() {
     });
   }, [persist]);
 
-  const closeModal = () => { setModal(null); setFormError(''); setConfirmLarge(null); };
+  const closeModal = () => { setModal(null); setFormError(''); setConfirmLarge(null); setBudgetPaymentConfirm(null); };
 
   /* ---- derived data ---- */
   const budgetsWithSpent = useMemo(() => {
@@ -407,13 +409,22 @@ export default function LedgerApp() {
 
   const handleAddMoney = (amountStr) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError('Enter a valid amount.');
+    const amount = parseMoneyAmount(amountStr);
+    if (amount === null) return setFormError('Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.');
     if (amount > appState.wallet.linkedBank.balance) return setFormError('Amount exceeds your linked bank balance.');
     updateState(prev => {
-      let next = { ...prev, wallet: { ...prev.wallet, linkedBank: { ...prev.wallet.linkedBank, balance: prev.wallet.linkedBank.balance - amount } } };
-      next = applyTransaction(next, { type: 'credit', category: 'Add Money', counterparty: prev.wallet.linkedBank.name, amount, balanceDelta: amount });
-      next = pushNotif(next, 'credit', `₹${amount.toLocaleString('en-IN')} added to your wallet from ${prev.wallet.linkedBank.name}.`);
+      if (amount > prev.wallet.linkedBank.balance) return prev;
+      let next = {
+        ...prev,
+        wallet: {
+          ...prev.wallet,
+          linkedBank: { ...prev.wallet.linkedBank, balance: subtractMoney(prev.wallet.linkedBank.balance, amount) },
+        },
+      };
+      next = applyTransaction(next, {
+        type: 'credit', category: 'Add Money', counterparty: prev.wallet.linkedBank.name, amount, balanceDelta: amount,
+      });
+      next = pushNotif(next, 'credit', `${formatINR(amount)} added to your wallet from ${prev.wallet.linkedBank.name}.`);
       next = pushAudit(next, `Added ${formatINR(amount)} from linked bank`);
       return next;
     });
@@ -422,11 +433,12 @@ export default function LedgerApp() {
 
   const executeSendMoney = (contact, amount, note, flagged) => {
     updateState(prev => {
+      if (!contact || amount > prev.wallet.balance) return prev;
       let next = applyTransaction(prev, {
         type: 'debit', category: 'Transfers', counterparty: contact.name, amount, note,
         flagged, flagReason: flagged ? 'Unusually large transfer relative to balance' : null, balanceDelta: -amount,
       });
-      next = pushNotif(next, 'debit', `You sent ₹${amount.toLocaleString('en-IN')} to ${contact.name}.`);
+      next = pushNotif(next, 'debit', `You sent ${formatINR(amount)} to ${contact.name}.`);
       if (flagged) next = pushNotif(next, 'alert', `Large transfer to ${contact.name} was flagged for review by our AI monitoring.`);
       next = pushAudit(next, `Sent ${formatINR(amount)} to ${contact.name}${flagged ? ' (flagged)' : ''}`);
       return next;
@@ -436,26 +448,51 @@ export default function LedgerApp() {
 
   const handleSendMoneySubmit = (contact, amountStr, note) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
+    const amount = parseMoneyAmount(amountStr);
     if (!contact) return setFormError('Choose a recipient.');
-    if (!amount || amount <= 0) return setFormError('Enter a valid amount.');
+    if (amount === null) return setFormError('Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.');
     if (amount > appState.wallet.balance) return setFormError('Insufficient wallet balance.');
-    if (todaysDebitTotal(appState.transactions) + amount > appState.profile.dailyLimit) return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}. Adjust it in Settings if needed.`);
-    if (isLargeTransfer(amount, appState.wallet.balance)) { setConfirmLarge({ contact, amount, note }); return; }
+    if (sumMoney([todaysDebitTotal(appState.transactions), amount]) > appState.profile.dailyLimit) {
+      return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}. Adjust it in Settings if needed.`);
+    }
+    if (isLargeTransfer(amount, appState.wallet.balance)) {
+      setConfirmLarge({ contact, amount, note });
+      return;
+    }
     executeSendMoney(contact, amount, note, false);
   };
 
-  const handlePayBill = (biller, amountStr) => {
+  const handlePayBill = (biller, amountStr, confirmedBudgetOverrun = false) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError('Enter a valid amount.');
+    const selectedBiller = BILLERS.find(item => item.id === biller?.id);
+    const amount = parseMoneyAmount(amountStr);
+    if (!selectedBiller) return setFormError('Choose a biller.');
+    if (amount === null) return setFormError('Enter an amount from ₹0.01 to ₹1,000,000 with no more than two decimal places.');
     if (amount > appState.wallet.balance) return setFormError('Insufficient wallet balance.');
-    if (todaysDebitTotal(appState.transactions) + amount > appState.profile.dailyLimit) return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}.`);
+    if (sumMoney([todaysDebitTotal(appState.transactions), amount]) > appState.profile.dailyLimit) {
+      return setFormError(`This would exceed your daily limit of ${formatINR(appState.profile.dailyLimit)}.`);
+    }
+
+    const billsBudget = appState.budgets.find(item => item.category === 'Bills');
+    const currentBillsSpend = monthSpend(appState.transactions, 'Bills');
+    if (billsBudget && exceedsBudget(currentBillsSpend, billsBudget.limit, amount) && !confirmedBudgetOverrun) {
+      setBudgetPaymentConfirm({ biller: selectedBiller, amount, currentSpend: currentBillsSpend, budgetLimit: billsBudget.limit });
+      return;
+    }
+
     updateState(prev => {
-      let next = applyTransaction(prev, { type: 'debit', category: 'Bills', counterparty: biller.name, amount, balanceDelta: -amount });
-      next = pushNotif(next, 'debit', `Paid ${formatINR(amount)} to ${biller.name}.`);
+      if (prev.profile.accountSuspended
+        || amount > prev.wallet.balance
+        || sumMoney([todaysDebitTotal(prev.transactions), amount]) > prev.profile.dailyLimit) return prev;
+      let next = applyTransaction(prev, {
+        type: 'debit', category: 'Bills', counterparty: selectedBiller.name, amount, balanceDelta: -amount,
+      });
+      next = pushNotif(next, 'debit', `Paid ${formatINR(amount)} to ${selectedBiller.name}.`);
       next = maybeBudgetAlert(next, prev.budgets, 'Bills');
-      next = pushAudit(next, `Paid bill: ${biller.name} — ${formatINR(amount)}`);
+      if (confirmedBudgetOverrun && billsBudget) {
+        next = pushNotif(next, 'alert', `You confirmed a bill payment above your ${formatINR(billsBudget.limit)} monthly Bills budget.`);
+      }
+      next = pushAudit(next, `Paid bill: ${selectedBiller.name} — ${formatINR(amount)}`);
       return next;
     });
     closeModal();
@@ -463,11 +500,14 @@ export default function LedgerApp() {
 
   const handleLogExpense = (category, counterparty, amountStr, note) => {
     if (!guardActive()) return;
-    const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError('Enter a valid amount.');
+    const amount = parseMoneyAmount(amountStr);
+    if (amount === null) return setFormError('Enter a valid amount (maximum ₹1,000,000 and two decimal places).');
     if (amount > appState.wallet.balance) return setFormError('Insufficient wallet balance.');
     updateState(prev => {
-      let next = applyTransaction(prev, { type: 'debit', category, counterparty: counterparty || category, amount, note, balanceDelta: -amount });
+      if (prev.profile.accountSuspended || amount > prev.wallet.balance) return prev;
+      let next = applyTransaction(prev, {
+        type: 'debit', category, counterparty: counterparty || category, amount, note, balanceDelta: -amount,
+      });
       next = pushNotif(next, 'debit', `Logged ${formatINR(amount)} expense — ${category}.`);
       next = maybeBudgetAlert(next, prev.budgets, category);
       return next;
@@ -476,7 +516,16 @@ export default function LedgerApp() {
   };
 
   const handleRecategorize = (txnId, category) => {
-    updateState(prev => ({ ...prev, transactions: prev.transactions.map(t => t.id === txnId ? { ...t, category } : t) }));
+    if (!CATEGORY_META[category]) return;
+    updateState(prev => {
+      const original = prev.transactions.find(item => item.id === txnId);
+      if (!original || original.category === category) return prev;
+      const next = {
+        ...prev,
+        transactions: prev.transactions.map(item => item.id === txnId ? { ...item, category } : item),
+      };
+      return pushAudit(next, `Recategorized ${txnId} from ${original.category} to ${category} (${original.type})`);
+    });
   };
 
   const handleCreateBudget = (category, limitStr) => {
@@ -755,6 +804,20 @@ export default function LedgerApp() {
       {modal === 'payBill' && (
         <PayBillModal balance={appState.wallet.balance} formError={formError} onClose={closeModal} onSubmit={handlePayBill} />
       )}
+      {budgetPaymentConfirm && (
+        <Modal title="Confirm budget overrun" onClose={() => setBudgetPaymentConfirm(null)}
+          footer={<>
+            <Btn tone="ghost" onClick={() => setBudgetPaymentConfirm(null)}>Go back</Btn>
+            <Btn tone="danger" onClick={() => handlePayBill(budgetPaymentConfirm.biller, String(budgetPaymentConfirm.amount), true)}>Pay anyway</Btn>
+          </>}>
+          <div className="rounded-md border border-amber-400/30 bg-amber-400/10 p-3 text-sm text-amber-200">
+            <p className="font-medium mb-2">This bill exceeds your monthly Bills budget.</p>
+            <p>Current spend: <Money value={budgetPaymentConfirm.currentSpend} size="sm" /> of <Money value={budgetPaymentConfirm.budgetLimit} size="sm" />.</p>
+            <p className="mt-1">After this payment: <Money value={sumMoney([budgetPaymentConfirm.currentSpend, budgetPaymentConfirm.amount])} size="sm" />.</p>
+          </div>
+          <p className="text-xs text-slate-500 mt-3">The payment is paused until you explicitly confirm. Cancel to return to the bill form.</p>
+        </Modal>
+      )}
       {modal === 'logExpense' && (
         <LogExpenseModal balance={appState.wallet.balance} formError={formError} onClose={closeModal} onSubmit={handleLogExpense} />
       )}
@@ -978,13 +1041,12 @@ function TransactionsContent({ appState, onRecategorize }) {
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(null);
-
+  const [draftCategory, setDraftCategory] = useState('Other');
   const filtered = appState.transactions.filter(t => {
     if (filter !== 'all' && t.category !== filter) return false;
     if (query && !(`${t.counterparty} ${t.note}`.toLowerCase().includes(query.toLowerCase()))) return false;
     return true;
   });
-
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2 items-center">
@@ -997,14 +1059,23 @@ function TransactionsContent({ appState, onRecategorize }) {
         </select>
       </div>
       <div className="bg-slate-900 border border-slate-800 rounded-lg">
-        {filtered.length === 0 ? <div className="p-5"><EmptyState icon={Receipt} title="No matching transactions" /></div> : filtered.map(t => <TxnRow key={t.id} t={t} onClick={() => setSelected(t)} />)}
+        {filtered.length === 0
+          ? <div className="p-5"><EmptyState icon={Receipt} title="No matching transactions" /></div>
+          : filtered.map(t => <TxnRow key={t.id} t={t} onClick={() => { setSelected(t); setDraftCategory(t.category); }} />)}
       </div>
       {selected && (
-        <Modal title="Transaction detail" onClose={() => setSelected(null)}>
-          <div className="flex items-center gap-3 mb-4">
+        <Modal wide title="Transaction detail" onClose={() => setSelected(null)}
+          footer={<>
+            <Btn tone="ghost" onClick={() => setDraftCategory(selected.category)}>Cancel edit</Btn>
+            <Btn disabled={draftCategory === selected.category} onClick={() => {
+              onRecategorize(selected.id, draftCategory);
+              setSelected({ ...selected, category: draftCategory });
+            }}>Save category</Btn>
+          </>}>
+          <div className="flex items-center gap-3 mb-4 min-w-0">
             <CategoryIcon category={selected.category} size={18} />
-            <div>
-              <p className="text-slate-200">{selected.counterparty}</p>
+            <div className="min-w-0">
+              <p className="text-slate-200 truncate">{selected.counterparty}</p>
               <p className="text-xs text-slate-500">{formatDateTime(selected.timestamp)}</p>
             </div>
           </div>
@@ -1016,10 +1087,17 @@ function TransactionsContent({ appState, onRecategorize }) {
             </div>
           )}
           <Field label="Recategorize">
-            <select value={selected.category} className={inputClass} onChange={e => { onRecategorize(selected.id, e.target.value); setSelected({ ...selected, category: e.target.value }); }}>
-              {Object.keys(CATEGORY_META).map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
+            <div className="w-full min-w-0 max-w-full">
+              <select value={draftCategory} className={`${inputClass} block w-full min-w-0 max-w-full`} onChange={e => setDraftCategory(e.target.value)}>
+                {Object.keys(CATEGORY_META).map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
           </Field>
+          <p className="text-xs text-slate-500 mb-3">
+            {selected.type === 'debit'
+              ? 'This is an expense. Saving a new category recalculates the matching monthly budget and spending reports.'
+              : 'This is a credit. It appears in the selected category, but credits do not count as spending or increase an expense budget.'}
+          </p>
           <div className="flex justify-between text-xs text-slate-500 pt-2 border-t border-slate-800">
             <span>Status: {selected.status}</span><span>ID: {selected.id.slice(0, 14)}</span>
           </div>
@@ -1347,7 +1425,7 @@ function AddMoneyModal({ linkedBank, formError, onClose, onSubmit }) {
   return (
     <Modal title="Add money" onClose={onClose} footer={<><Btn tone="ghost" onClick={onClose}>Cancel</Btn><Btn onClick={() => onSubmit(amount)}>Add money</Btn></>}>
       <Field label={`From ${linkedBank.name} (${formatINR(linkedBank.balance)} available)`}>
-        <input type="number" className={inputClass} placeholder="₹ Amount" value={amount} onChange={e => setAmount(e.target.value)} autoFocus />
+        <input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} placeholder="₹ Amount" value={amount} onChange={e => setAmount(e.target.value)} autoFocus />
       </Field>
       <div className="flex gap-2 flex-wrap">
         {[500, 1000, 5000, 10000].map(v => <button key={v} onClick={() => setAmount(String(v))} className="px-3 py-1 rounded-full text-xs bg-slate-800 text-slate-300 hover:bg-slate-700">₹{v.toLocaleString('en-IN')}</button>)}
@@ -1373,7 +1451,7 @@ function SendMoneyModal({ balance, formError, onClose, onSubmit }) {
           ))}
         </div>
       </Field>
-      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
+      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
       <Field label="Note (optional)"><input className={inputClass} value={note} onChange={e => setNote(e.target.value)} placeholder="What's this for?" /></Field>
       {formError && <p className="text-rose-400 text-sm">{formError}</p>}
     </Modal>
@@ -1395,7 +1473,7 @@ function PayBillModal({ balance, formError, onClose, onSubmit }) {
           ))}
         </div>
       </Field>
-      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
+      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
       {formError && <p className="text-rose-400 text-sm">{formError}</p>}
     </Modal>
   );
