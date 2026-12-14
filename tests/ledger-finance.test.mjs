@@ -34,8 +34,8 @@ test('performs paise-safe arithmetic without floating-point drift', () => {
 });
 
 test('formats fractional rupees with two visible paise digits', () => {
-  assert.match(formatINR(0.1), /0\\.10$/);
-  assert.match(formatINR(100.5), /100\\.50$/);
+  assert.match(formatINR(0.1), /0\.10$/);
+  assert.match(formatINR(100.5), /100\.50$/);
   assert.match(formatINR(100), /100$/);
 });
 
