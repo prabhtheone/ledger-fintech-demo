@@ -697,7 +697,7 @@ function TxnRow({ t, onClick }) {
   return /* @__PURE__ */ React.createElement("div", { onClick, className: `flex items-center gap-3 px-5 py-3 border-b border-slate-800/60 last:border-0 ${onClick ? "cursor-pointer hover:bg-slate-800/30" : ""}` }, /* @__PURE__ */ React.createElement(CategoryIcon, { category: t.category }), /* @__PURE__ */ React.createElement("div", { className: "flex-1 min-w-0" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-1.5" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm text-slate-200 truncate" }, t.counterparty), t.flagged && /* @__PURE__ */ React.createElement(ShieldAlert, { size: 12, className: t.reviewed ? "text-slate-600" : "text-amber-400" })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-slate-500" }, t.category, " \xB7 ", formatDate(t.timestamp))), /* @__PURE__ */ React.createElement(Money, { value: t.amount, sign: true, className: "shrink-0", size: "sm" }));
 }
 function TransactionsContent({ appState, onRecategorize }) {
-  const [filter] = useState("all");
+  const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const [draftCategory, setDraftCategory] = useState("Other");
@@ -710,6 +710,10 @@ function TransactionsContent({ appState, onRecategorize }) {
     /* @__PURE__ */ React.createElement("div", { className: "flex flex-wrap gap-2 items-center" },
       /* @__PURE__ */ React.createElement("div", { className: "relative flex-1 min-w-[180px]" },
         /* @__PURE__ */ React.createElement("input", { value: query, onChange: (e) => setQuery(e.target.value), placeholder: "Search transactions…", className: `${inputClass} pl-3` })
+      ),
+      /* @__PURE__ */ React.createElement("select", { value: filter, onChange: (e) => setFilter(e.target.value), className: `${inputClass} w-auto` },
+        /* @__PURE__ */ React.createElement("option", { value: "all" }, "All categories"),
+        Object.keys(CATEGORY_META).filter((c) => c !== "Other").map((c) => /* @__PURE__ */ React.createElement("option", { key: c, value: c }, c))
       )
     ),
     /* @__PURE__ */ React.createElement("div", { className: "bg-slate-900 border border-slate-800 rounded-lg" },
