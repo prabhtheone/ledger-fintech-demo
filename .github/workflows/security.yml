@@ -24,10 +24,13 @@ jobs:
       - name: Check JavaScript syntax
         run: |
           node --check ledger-security.mjs
+          node --check ledger-finance.mjs
           node --input-type=module --check < ledger-app.js
           node --input-type=module --check < main.js
       - name: Test persisted-state validation
         run: node --test tests/ledger-security.test.mjs
+      - name: Test financial amount and budget calculations
+        run: node --test tests/ledger-finance.test.mjs
 
   secret-scan:
     name: Scan full Git history for leaked secrets
