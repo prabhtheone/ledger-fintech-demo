@@ -1425,7 +1425,7 @@ function AddMoneyModal({ linkedBank, formError, onClose, onSubmit }) {
   return (
     <Modal title="Add money" onClose={onClose} footer={<><Btn tone="ghost" onClick={onClose}>Cancel</Btn><Btn onClick={() => onSubmit(amount)}>Add money</Btn></>}>
       <Field label={`From ${linkedBank.name} (${formatINR(linkedBank.balance)} available)`}>
-        <input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} placeholder="₹ Amount" value={amount} onChange={e => setAmount(e.target.value)} autoFocus />
+        <input type="number" min="0.01" max="1000000" step="0.01" className={inputClass} placeholder="₹ Amount" value={amount} onChange={e => setAmount(e.target.value)} autoFocus />
       </Field>
       <div className="flex gap-2 flex-wrap">
         {[500, 1000, 5000, 10000].map(v => <button key={v} onClick={() => setAmount(String(v))} className="px-3 py-1 rounded-full text-xs bg-slate-800 text-slate-300 hover:bg-slate-700">₹{v.toLocaleString('en-IN')}</button>)}
@@ -1451,7 +1451,7 @@ function SendMoneyModal({ balance, formError, onClose, onSubmit }) {
           ))}
         </div>
       </Field>
-      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
+      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
       <Field label="Note (optional)"><input className={inputClass} value={note} onChange={e => setNote(e.target.value)} placeholder="What's this for?" /></Field>
       {formError && <p className="text-rose-400 text-sm">{formError}</p>}
     </Modal>
@@ -1473,7 +1473,7 @@ function PayBillModal({ balance, formError, onClose, onSubmit }) {
           ))}
         </div>
       </Field>
-      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
+      <Field label={`Amount (${formatINR(balance)} available)`}><input type="number" min="0.01" max="1000000" step="0.01" className={inputClass} value={amount} onChange={e => setAmount(e.target.value)} placeholder="₹ Amount" /></Field>
       {formError && <p className="text-rose-400 text-sm">{formError}</p>}
     </Modal>
   );
