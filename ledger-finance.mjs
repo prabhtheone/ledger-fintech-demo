@@ -21,7 +21,7 @@ export function normalizeMoney(value) {
 
 export function parseMoneyAmount(input, max = MAX_TRANSACTION_AMOUNT) {
   const raw = String(input ?? '').trim();
-  if (!/^(?:\\d+(?:\\.\\d{1,2})?|\\.\\d{1,2})$/.test(raw)) return null;
+  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(raw)) return null;
   const value = Number(raw);
   if (!Number.isFinite(value) || value <= 0 || value > max) return null;
   return normalizeMoney(value);
