@@ -53,3 +53,12 @@ test('HTML entrypoint and local React startup dependencies are wired correctly',
   assert.ok(appSource.includes('from "./ledger-security.mjs"'));
   assert.ok(appSource.includes('from "./ledger-finance.mjs"'));
 });
+
+test('the HTML entry routes are not cached with stale CSP response headers', () => {
+  for (const source of ['/', '/index.html']) {
+    const rule = config.headers.find(entry => entry.source === source);
+    assert.ok(rule, `vercel.json must define a cache policy for ${source}`);
+    const cacheControl = rule.headers.find(header => header.key.toLowerCase() === 'cache-control');
+    assert.equal(cacheControl?.value, 'no-store', `${source} must not retain stale HTML/CSP headers`);
+  }
+});
