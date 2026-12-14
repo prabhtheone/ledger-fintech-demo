@@ -2,7 +2,7 @@
 
 A browser-only FinTech dashboard demonstration built with React. Explore customer wallet flows, transfers, budgeting, merchant operations, transaction review, and a rule-based fraud demonstration.
 
-[![Live Demo](https://img.shields.io/badge/Live-GitHub%20Pages-0f172a?style=for-the-badge)](https://prabhtheone.github.io/ledger-fintech-demo/)
+[![Live Demo](https://img.shields.io/badge/Live-GitHub%20Pages-0f172a?style=for-the-badge)](https://ledger-fintech-demo.vercel.app/)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
 [![Security Checks](https://img.shields.io/badge/Security-GitHub%20Actions-2563eb?style=for-the-badge)](./.github/workflows/security.yml)
 
