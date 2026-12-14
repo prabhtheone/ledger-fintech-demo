@@ -13,16 +13,36 @@ permissions:
   contents: read
 
 jobs:
-  secret-scan:
-    name: Scan for leaked secrets
+  application-checks:
+    name: Validate app and persisted-state handling
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check JavaScript syntax
+        run: |
+          node --check ledger-security.mjs
+          node --input-type=module --check < ledger-app.js
+          node --input-type=module --check < main.js
+      - name: Test persisted-state validation
+        run: node --test tests/ledger-security.test.mjs
+
+  secret-scan:
+    name: Scan full Git history for leaked secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
+          persist-credentials: false
       - name: TruffleHog secret scan
-        uses: trufflesecurity/trufflehog@main
-        with:
-          extra_args: --results=verified,unknown
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -w /repo \
+            ghcr.io/trufflesecurity/trufflehog@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452 \
+            git file:///repo \
+            --fail --no-update --results=verified,unknown

@@ -1,128 +1,92 @@
 # Ledger — FinTech Platform Demo
 
-> A polished, browser-only FinTech dashboard demo for exploring digital wallets, payments, budgeting, fraud detection, merchant operations, and admin workflows.
+A browser-only FinTech dashboard demonstration built with React. Explore customer wallet flows, transfers, budgeting, merchant operations, transaction review, and a rule-based fraud demonstration.
 
-[![Live Demo](https://img.shields.io/badge/Live-Demo-0f172a?style=for-the-badge)](https://prabhtheone.github.io/ledger-fintech-demo/)
+[![Live Demo](https://img.shields.io/badge/Live-GitHub%20Pages-0f172a?style=for-the-badge)](https://ledger-fintech-demo.vercel.app/)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
-[![No Backend](https://img.shields.io/badge/Backend-None-38bdf8?style=for-the-badge)](#architecture)
-[![React](https://img.shields.io/badge/React-18-61dafb?style=for-the-badge&logo=react&logoColor=white)](#tech-stack)
+[![Security Checks](https://img.shields.io/badge/Security-GitHub%20Actions-2563eb?style=for-the-badge)](./.github/workflows/security.yml)
 
-## Why Ledger?
+> **Demo only — not a banking product.** There is no backend, authentication, database, KYC provider, payment gateway, bank connection, or real money movement. All data is local to the browser and can be modified using browser developer tools. Never enter real financial credentials, identity documents, or personal banking information.
 
-Ledger is a **FinTech UI/logic showcase** designed to demonstrate how a modern financial product can handle customer, merchant, and administrative workflows in one cohesive interface. It is intentionally backend-free, so anyone can clone it and explore the complete experience without configuring a database, API keys, or environment variables.
+## Features
 
-**Use it to:**
-- explore a realistic wallet and payments UX
-- study client-side transaction and budgeting logic
-- demonstrate fraud/risk decision flows
-- showcase React UI work in a portfolio
-- prototype FinTech product ideas quickly
+- Customer wallet, mock linked-bank balance, simulated top-ups and transfers.
+- Bills, expense tracking, budgets, savings goals and financial insights.
+- Rule-based large-transfer warning and transaction flags.
+- Merchant sales collection and refunds (simulated).
+- Admin transaction review, account suspension toggle and audit trail.
+- Customer / merchant / admin role switching for UI navigation demonstrations only.
 
-## ✨ Features
+## What is real vs simulated?
 
-### Customer experience
-- 🔐 **Onboarding & KYC** — OTP-style verification and simulated identity checks
-- 💳 **Digital wallet** — balance management, mock bank linking, and top-ups
-- 💸 **Payments & transfers** — P2P transfers, bill payments, and expense logging
-- 🛡️ **Fraud Guard** — rule-based risk evaluation with step-up confirmation
-- 📊 **Financial insights** — category breakdowns, trends, and financial health scoring
-- 🎯 **Budgets & savings goals** — spending caps and progress tracking
-- 🔔 **Smart notifications** — transaction, budget, and milestone alerts
-- 💾 **Local persistence** — demo state survives browser refreshes via `localStorage`
+| Area | Behavior |
+|---|---|
+| React UI, navigation, charts | Runs in the browser |
+| Demo transactions and balances | Client-side calculations only |
+| Saved state | Browser localStorage; user-controlled |
+| Fraud Guard | Demonstration rules; not AI or an actual fraud control |
+| OTP / KYC / AML | Simulated; no external provider |
+| Merchant collection / refunds | Simulated; no payment rails |
+| Admin / merchant roles | UI role switcher only; no authentication or authorization |
+| Backend / API / database | Not implemented |
 
-### Operations
-- 🏪 **Merchant dashboard** — sales monitoring, payment collection, and refunds
-- 🛠️ **Admin dashboard** — account controls, flagged transaction review, and audit logs
+## Run locally
 
-## 🚀 Live demo
-
-**[Open Ledger →](https://prabhtheone.github.io/ledger-fintech-demo/)**
-
-The demo runs entirely in the browser. No account, API key, or backend is required.
-
-## 🖥️ Run locally
-
-Ledger is a zero-build static site. You only need a local HTTP server because browsers restrict ES module imports when `index.html` is opened directly with `file://`.
+No build step is required for the current static demo. Serve the repository over HTTP; opening index.html directly with file:// can prevent ES module imports from loading.
 
 ```bash
 git clone https://github.com/prabhtheone/ledger-fintech-demo.git
 cd ledger-fintech-demo
-npx serve .
-```
-
-Or use Python:
-
-```bash
 python3 -m http.server 8000
 ```
 
-Then open the localhost URL printed by the server.
+Open http://localhost:8000.
 
-## 🧱 Architecture
+## Security checks
+
+The Node.js tests validate the shape and bounds of data restored from localStorage. This is a defensive UI-integrity measure, not a security boundary.
+
+```bash
+node --check ledger-security.mjs
+node --input-type=module --check < ledger-app.js
+node --input-type=module --check < main.js
+node --test tests/ledger-security.test.mjs
+```
+
+GitHub Actions runs syntax checks, these tests, and a TruffleHog scan of the Git history. Vercel response headers are configured in vercel.json.
+
+## Vercel deployment
+
+Import prabhtheone/ledger-fintech-demo into the Vercel team, keep the project root at /, and use the default static deployment settings. This repository needs no environment variables or secrets. Vercel Git integration creates preview deployments for branches and deploys the configured production branch.
+
+## Architecture
 
 ```text
 index.html
-   │
-   ├── React / ReactDOM / Recharts / Lucide via ESM CDN
-   │
-   ▼
-main.js
-   │
-   ▼
-ledger-app.js  ← browser-ready runtime
-   ▲
-   │
-ledger-app.jsx ← editable React source
-   │
-   ▼
-localStorage ← demo-only persistence
+  ├── React / ReactDOM / Recharts / Lucide via pinned ESM URLs
+  ├── Tailwind Play CDN (development-oriented styling runtime)
+  └── main.js
+        └── ledger-app.js (browser runtime)
+              ├── ledger-app.jsx (editable React source)
+              └── ledger-security.mjs (local-state shape validation)
 ```
 
-There is **no server, database, authentication provider, payment gateway, or external financial API**. This makes the project easy to run and safe to use as a UI/logic demonstration, but it is not a production banking application.
+The Tailwind Play CDN is convenient for this no-build demo but is not the recommended production styling workflow. A future production-grade build should compile Tailwind to static CSS and bundle third-party JavaScript locally. Do not weaken the Content Security Policy with unsafe-eval to accommodate runtime compilation.
 
-## 🧪 What's functional vs simulated?
+## Project structure
 
-| Area | Demo behavior |
+| Path | Purpose |
 |---|---|
-| UI & navigation | Functional | 
-| Wallet balances | Functional client-side state | 
-| Transactions | Functional client-side state | 
-| Budgets & goals | Functional client-side calculations | 
-| Fraud Guard | Functional rule-based demo engine | 
-| Persistence | Browser `localStorage` | 
-| OTP verification | Simulated | 
-| KYC / AML | Simulated | 
-| Bank connection | Simulated | 
-| Money movement | Simulated — no real funds | 
-| Authentication | Not implemented | 
-| Backend/API | Not implemented | 
+| index.html | HTML shell, import map, metadata and CDN configuration |
+| main.js | Browser entry point and startup fallback |
+| ledger-app.jsx | Editable React source |
+| ledger-app.js | Browser-ready runtime used by the page |
+| ledger-security.mjs | Defensive parser for browser-persisted demo state |
+| tests/ledger-security.test.mjs | Node.js tests for malformed and out-of-range state |
+| vercel.json | Vercel security headers |
+| .github/workflows/ | Deployment and security workflows |
 
-> **Security:** This repository does not require secrets or API keys. Never enter real financial credentials or personal banking information into the demo.
-
-## 🛠️ Tech stack
-
-- **React 18** — component-based UI
-- **Tailwind CSS** — utility-first styling via CDN
-- **Lucide React** — interface icons
-- **Recharts** — financial charts
-- **ES modules + esm.sh** — dependency loading without a bundler
-- **localStorage** — client-side demo persistence
-
-## 📁 Project structure
-
-| File | Purpose |
-|---|---|
-| `index.html` | HTML shell, metadata, CDN/import-map configuration |
-| `main.js` | Lightweight app bootstrap and error fallback |
-| `ledger-app.jsx` | Editable React source |
-| `ledger-app.js` | Browser-ready JavaScript shipped by the demo |
-| `LICENSE` | MIT license |
-| `CONTRIBUTING.md` | Contribution guidelines |
-| `CODE_OF_CONDUCT.md` | Community standards |
-
-### Updating the browser build
-
-If you edit `ledger-app.jsx`, regenerate `ledger-app.js` with:
+When editing ledger-app.jsx, regenerate ledger-app.js with:
 
 ```bash
 npx esbuild ledger-app.jsx --format=esm --jsx=transform \
@@ -130,27 +94,6 @@ npx esbuild ledger-app.jsx --format=esm --jsx=transform \
   --outfile=ledger-app.js
 ```
 
-## ♻️ Reset demo data
-
-Open **Settings → Danger zone → Reset demo data** to clear the browser's stored demo state and restart the onboarding flow.
-
-## 🤝 Contributing
-
-Ideas, bug reports, UI improvements, accessibility fixes, and documentation improvements are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
-
-## 📌 Roadmap
-
-- [ ] Add automated browser tests
-- [ ] Improve accessibility and keyboard navigation
-- [ ] Add a production-style build option
-- [ ] Add richer transaction filtering and export
-- [ ] Add optional mock API mode for full-stack demos
-- [ ] Add screenshots and a short product walkthrough
-
-## ⭐ Support the project
-
-If Ledger is useful for learning, prototyping, or your portfolio, consider **starring the repository**. Stars help other developers discover the project.
-
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+MIT — see LICENSE.

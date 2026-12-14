@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { parsePersistedState } from './ledger-security.mjs';
 import {
   Wallet, Send, PlusCircle, Receipt, Target, Bell, Store, ShieldCheck,
   ArrowUpRight, ArrowDownLeft, AlertTriangle, CheckCircle2, X,
@@ -295,7 +296,8 @@ export default function LedgerApp() {
     (() => {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (mounted) setAppState(raw ? JSON.parse(raw) : defaultState());
+        const restoredState = parsePersistedState(raw);
+        if (mounted) setAppState(restoredState || defaultState());
       } catch (e) {
         if (mounted) setAppState(defaultState());
       } finally {
@@ -479,7 +481,7 @@ export default function LedgerApp() {
 
   const handleCreateBudget = (category, limitStr) => {
     const limit = Number(limitStr);
-    if (!limit || limit <= 0) return setFormError('Enter a valid monthly limit.');
+    if (!Number.isFinite(limit) || limit <= 0 || limit > 1_000_000_000) return setFormError('Enter a valid monthly limit.');
     updateState(prev => {
       const exists = prev.budgets.find(b => b.category === category);
       const budgets = exists ? prev.budgets.map(b => b.category === category ? { ...b, limit } : b) : [...prev.budgets, { id: genId('bud'), category, limit }];
@@ -492,7 +494,7 @@ export default function LedgerApp() {
   const handleCreateGoal = (name, targetStr, deadline) => {
     const target = Number(targetStr);
     if (!name.trim()) return setFormError('Give your goal a name.');
-    if (!target || target <= 0) return setFormError('Enter a valid target amount.');
+    if (!Number.isFinite(target) || target <= 0 || target > 1_000_000_000) return setFormError('Enter a valid target amount.');
     updateState(prev => ({ ...prev, goals: [...prev.goals, { id: genId('goal'), name: name.trim(), target, current: 0, deadline: deadline ? new Date(deadline).getTime() : null }] }));
     closeModal();
   };
@@ -513,13 +515,19 @@ export default function LedgerApp() {
     closeModal();
   };
 
-  const handleUpdateSettings = (patch) => updateState(prev => ({ ...prev, profile: { ...prev.profile, ...patch } }));
+  const handleUpdateSettings = (patch) => {
+    if (patch.monthlyIncome !== undefined
+      && (!Number.isFinite(Number(patch.monthlyIncome)) || Number(patch.monthlyIncome) < 0 || Number(patch.monthlyIncome) > 1_000_000_000)) return;
+    if (patch.dailyLimit !== undefined
+      && (!Number.isFinite(Number(patch.dailyLimit)) || Number(patch.dailyLimit) <= 0 || Number(patch.dailyLimit) > 1_000_000_000)) return;
+    updateState(prev => ({ ...prev, profile: { ...prev.profile, ...patch } }));
+  };
   const handleMarkAllRead = () => updateState(prev => ({ ...prev, notifications: prev.notifications.map(n => ({ ...n, read: true })) }));
 
   const handleSetBusinessName = (name) => updateState(prev => ({ ...prev, merchant: { ...prev.merchant, businessName: name } }));
   const handleMerchantCollect = (amountStr, customerName) => {
     const amount = Number(amountStr);
-    if (!amount || amount <= 0) return setFormError('Enter a valid amount.');
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 1_000_000_000) return setFormError('Enter a valid amount.');
     updateState(prev => {
       const sale = { id: genId('sale'), customerName: customerName || 'Customer', amount, timestamp: Date.now(), refunded: false };
       let next = { ...prev, merchant: { ...prev.merchant, sales: [sale, ...prev.merchant.sales] } };
@@ -532,10 +540,24 @@ export default function LedgerApp() {
   };
   const handleRefundSale = (sale) => {
     updateState(prev => {
-      let next = { ...prev, merchant: { ...prev.merchant, sales: prev.merchant.sales.map(s => s.id === sale.id ? { ...s, refunded: true } : s) } };
-      next = applyTransaction(next, { type: 'debit', category: 'Refund', counterparty: sale.customerName, amount: sale.amount, balanceDelta: -sale.amount });
-      next = pushNotif(next, 'debit', `Refunded ${formatINR(sale.amount)} to ${sale.customerName}.`);
-      next = pushAudit(next, `Refunded ${formatINR(sale.amount)} to ${sale.customerName}`);
+      const currentSale = prev.merchant.sales.find(item => item.id === sale.id);
+      if (!currentSale || currentSale.refunded) return prev;
+      if (!Number.isFinite(currentSale.amount) || currentSale.amount <= 0 || currentSale.amount > prev.wallet.balance) {
+        return pushNotif(prev, 'alert', 'Refund could not be completed because available demo wallet funds are insufficient.');
+      }
+      let next = {
+        ...prev,
+        merchant: {
+          ...prev.merchant,
+          sales: prev.merchant.sales.map(item => item.id === currentSale.id ? { ...item, refunded: true } : item),
+        },
+      };
+      next = applyTransaction(next, {
+        type: 'debit', category: 'Refund', counterparty: currentSale.customerName,
+        amount: currentSale.amount, balanceDelta: -currentSale.amount,
+      });
+      next = pushNotif(next, 'debit', `Refunded ${formatINR(currentSale.amount)} to ${currentSale.customerName}.`);
+      next = pushAudit(next, `Refunded ${formatINR(currentSale.amount)} to ${currentSale.customerName}`);
       return next;
     });
   };
@@ -815,6 +837,7 @@ function SidebarContent({ currentRole, currentView, switchRole, setCurrentView }
           </button>
         ))}
       </div>
+      <p className="px-2 -mt-4 mb-4 text-[10px] leading-relaxed text-slate-600">Demo role switcher only — no login or access control.</p>
       {currentRole === 'customer' && (
         <nav className="flex flex-col gap-1">
           {CUSTOMER_NAV.map(item => (
