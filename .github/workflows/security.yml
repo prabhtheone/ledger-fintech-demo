@@ -29,6 +29,8 @@ jobs:
           node --input-type=module --check < main.js
       - name: Test persisted-state validation
         run: node --test tests/ledger-security.test.mjs
+      - name: Test deployment startup and CSP import-map hash
+        run: node --test tests/site-security.test.mjs
       - name: Test financial amount and budget calculations
         run: node --test tests/ledger-finance.test.mjs
 
